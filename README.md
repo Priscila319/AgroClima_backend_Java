@@ -73,59 +73,77 @@ mvn test
 ```
 
 Testes unitários não precisam de Docker. `MySqlPersistenceTest` usa Testcontainers com MySQL e é configurado para ser ignorado se Docker não estiver disponível. Sem Docker, valide o schema e a persistência executando a API contra o MySQL Server local configurado acima.
+## Nuvem: publicação, CI/CD e operação
 
----
+### 1. URL do sistema publicado
+- Frontend: https://agroclimacloud.netlify.app
+- API Java: https://agroclima-backend-java-1.onrender.com
+- API Python: https://agroclima-backend-python.onrender.com
 
-## Arquitetura em Nuvem e CI/CD (Entrega de Computação em Nuvem)
+### 2. Provedores e modelo de serviço
+| Componente | Serviço | Modelo |
+|---|---|---|
+| Frontend | Netlify (site estático + CDN) | PaaS |
+| API Java (Spring Boot) | Render Web Service, Docker | PaaS |
+| API Python (FastAPI) | Render Web Service, Docker | PaaS |
+| Banco de dados | MySQL gerenciado no Railway | PaaS (banco gerenciado) |
+| CI/CD | GitHub Actions | SaaS |
+| Sensores | ThingSpeak | SaaS |
 
-### 1. URLs públicas em produção
+Implantação: nuvem pública com mais de um provedor. Não há armazenamento de objetos porque o sistema não recebe upload de arquivos.
 
-| Serviço | Provedor (Modelo) | URL pública | Health Check |
-| --- | --- | --- | --- |
-| **Frontend SPA** | Netlify (PaaS / CDN) | `https://agroclimacloud.netlify.app` | HTTP `200 /` |
-| **API de Domínio (Java 21)** | Render (PaaS Docker) | `https://agroclima-backend-java-1.onrender.com` | `/actuator/health` |
-| **API Analítica (Python 3.11)** | Render (PaaS Docker) | `https://agroclima-backend-python.onrender.com` | `/health` |
-| **Banco de Dados (MySQL 8)** | Railway / Cloud MySQL (DBaaS / PaaS) | Rede TLS privada (`DATABASE_SSL_MODE=REQUIRED`) | Conexão HikariCP + Flyway |
-| **Telemetria IoT (ESP + ThingSpeak)** | MathWorks ThingSpeak (SaaS) | `https://api.thingspeak.com` (Canal `3499301`) | `/api/v1/integrations/thingspeak/status` |
+### 3. Arquitetura
+```mermaid
+flowchart LR
+  U[Usuário / navegador] -->|HTTPS| N[Netlify: frontend + proxy /api]
+  N -->|/api/java| J[Render: API Java]
+  N -->|/api/python| P[Render: API Python]
+  P -->|chave interna| J
+  J -->|JDBC + TLS| D[(Railway: MySQL)]
+  J -->|HTTPS| T[ThingSpeak]
+  G[GitHub Actions] -.->|netlify deploy| N
+  G -.->|deploy hook| J
+  G -.->|deploy hook| P
+```
 
-### 2. Repositórios oficiais do projeto
+### 4. Pipeline
+Cada repositório tem um workflow em `.github/workflows/`:
+- **A cada push e pull request:** instala dependências, faz o build e roda os testes.
+- **Push na `main`:** depois que a validação passa, publica automaticamente e confere a saúde do serviço.
+- **Backup (repositório da API Java):** `backup-db.yml`, todo domingo, gera um dump do MySQL.
 
-- **Frontend:** `https://github.com/Priscila319/AgroClima_frontend`
-- **Backend Java:** `https://github.com/Priscila319/AgroClima_backend_Java`
-- **Backend Python:** `https://github.com/Priscila319/AgroClima_Backend_Python`
+As execuções ficam na aba **Actions** de cada repositório.
 
-### 3. Infraestrutura como Código (IaC)
+### 5. Refazer o deploy do zero
+1. **Banco:** criar um MySQL no Railway e anotar host, porta, banco, usuário e senha.
+2. **API Java:** no Render, *New > Blueprint* apontando para o repositório (usa o `render.yaml`); preencher as variáveis marcadas como segredo; copiar a *Deploy Hook URL* do serviço.
+3. **API Python:** mesmo processo, com o `render.yaml` do repositório Python.
+4. **Frontend:** criar o site no Netlify (o `netlify.toml` já define build e proxy); copiar o *Site ID* e criar um *Personal Access Token*.
+5. **GitHub:** em cada repositório, *Settings > Environments > production > Secrets*:
+   - Frontend: `NETLIFY_AUTH_TOKEN`, `NETLIFY_SITE_ID`
+   - Java e Python: `RENDER_DEPLOY_HOOK_URL`
+   - Java (backup): `BACKUP_DB_HOST`, `BACKUP_DB_PORT`, `BACKUP_DB_USER`, `BACKUP_DB_PASSWORD`, `BACKUP_DB_NAME`
+6. Fazer um push na `main`; o pipeline publica tudo.
 
-- `netlify.toml` (no repositório Frontend): define comando de build (`npm run build`), diretório `dist`, cabeçalhos de segurança HTTP e proxy reverso same-origin (`/api/java/*` e `/api/python/*`).
-- `render.yaml` (nos repositórios Java e Python): declara os Web Services Docker sem root (`USER 10001` / `USER 10002`), `healthCheckPath`, variáveis não sensíveis e `autoDeploy: false` para que toda publicação passe obrigatoriamente pelo pipeline de CI/CD.
+### 6. Variáveis de ambiente (sem valores reais)
+Veja `.env.example` de cada repositório. Em produção, as principais são:
+- **API Java:** `DATABASE_URL`, `DATABASE_USER`, `DATABASE_PASSWORD`, `DATABASE_SSL_MODE=REQUIRED`, `JWT_SECRET`, `INTERNAL_API_KEY`, `FIELD_ENCRYPTION_KEY`, `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD`, `THINGSPEAK_CHANNEL_ID`, `THINGSPEAK_READ_API_KEY`, `CORS_ALLOWED_ORIGINS`, `SEED_CLIMATE_ENABLED=false`, `SWAGGER_ENABLED=false`, `SERVER_ADDRESS=0.0.0.0`
+- **API Python:** `APP_ENV=production`, `JAVA_API_URL`, `INTERNAL_API_KEY`, `CORS_ALLOWED_ORIGINS`
+- **Frontend:** nenhuma em produção (as chamadas `/api/*` passam pelo proxy do `netlify.toml`)
 
-### 4. Pipeline de CI/CD (GitHub Actions)
+`INTERNAL_API_KEY` deve ser idêntica nas duas APIs.
 
-- **API Java (`.github/workflows/ci-cd.yml`):** executa `mvn -B verify` (testes unitários + integração Testcontainers MySQL 8.4) e `docker build` em todo *push* e *Pull Request*. Em *push* na `main`, aciona o *Deploy Hook* do Render (`RENDER_DEPLOY_HOOK_URL`) e valida `/actuator/health`.
-- **API Python (`.github/workflows/ci.yml`):** executa `ruff`, `mypy`, `pytest` (matriz Python 3.11 e 3.12) e teste de container Docker com checagem de `/health`; na `main`, dispara o *Deploy Hook* do Render e verifica `/health` em produção.
-- **Frontend (`.github/workflows/ci-cd.yml`):** executa `npm ci`, `npm test` (73 testes automatizados) e `npm run build`; na `main`, publica no Netlify via CLI oficial (`NETLIFY_AUTH_TOKEN` e `NETLIFY_SITE_ID`) e confere HTTP 200 na URL pública.
+### 7. Logs e verificação de saúde
+- Logs: painel do Render, aba **Logs** de cada serviço (a API Python registra um `request_id` por requisição); logs de build e deploy do frontend no painel do Netlify.
+- Saúde: `GET /actuator/health` (Java), `GET /health` e `GET /ready` (Python). O Render usa essas rotas como health check e o pipeline as consulta após cada deploy.
 
-### 5. Segurança em Nuvem
+### 8. Estimativa de custos (US$/mês)
+| | Uso atual | 10x usuários |
+|---|---|---|
+| Netlify | 0 | 0 (se dentro da franquia) |
+| Render, API Java | 0 (Free) | 25 (Standard) |
+| Render, API Python | 0 (Free) | 7 (Starter) |
+| Railway, MySQL | aprox. 5 | aprox. 10 |
+| **Total** | **aprox. 5** | **aprox. 42** |
 
-- Tráfego 100% HTTPS/TLS nas bordas (Netlify e Render) e conexão JDBC cifrada com o MySQL (`DATABASE_SSL_MODE=REQUIRED`).
-- Autenticação JWT stateless (assinatura HMAC-SHA256 com `JWT_SECRET` >= 32 bytes), senhas com hash BCrypt e bloqueio temporário após tentativas inválidas.
-- Controle de acesso baseado em papéis e permissões granulares (RBAC: `PRODUCER`, `ANALYST`, `ADMIN`) revalidado no backend a cada requisição.
-- Criptografia de dados pessoais sensíveis em repouso (telefones cifrados no MySQL com `AES-256-GCM` via `FIELD_ENCRYPTION_KEY`).
-- Isolamento de rede e serviço: a API Python não acessa o MySQL diretamente; consome apenas a rota interna `/api/internal/climate-readings` autenticada por `X-Internal-Api-Key`.
-- Containers executados com usuários sem privilégio de root (`uid 10001` no Java e `uid 10002` no Python) e segredos gerenciados exclusivamente via *GitHub Secrets* e *Environment Variables* das plataformas.
-
-### 6. Backup e Recuperação
-
-- Workflow `.github/workflows/backup-db.yml` agendado semanalmente (`cron: '0 3 * * 0'`) e disponível sob demanda (`workflow_dispatch`), gerando dump consistente (`mysqldump --single-transaction --routines --triggers | gzip -9`) com retenção de 30 dias em artefatos privados do GitHub Actions.
-
-### 7. Secrets necessários no GitHub (`Settings → Secrets and variables → Actions`)
-
-- **Neste repositório (`AgroClima_backend_Java`):**
-  - `RENDER_DEPLOY_HOOK_URL`: URL do *Deploy Hook* copiada no painel do Render (*Service → Settings → Deploy Hook*).
-  - `MYSQL_BACKUP_HOST`, `MYSQL_BACKUP_PORT`, `MYSQL_BACKUP_DATABASE`, `MYSQL_BACKUP_USER`, `MYSQL_BACKUP_PASSWORD`: credenciais do banco MySQL em nuvem para o job semanal de backup.
-- **No `AgroClima_Backend_Python`:**
-  - `RENDER_DEPLOY_HOOK_URL`: URL do *Deploy Hook* do serviço Python no Render.
-- **No `AgroClima_frontend`:**
-  - `NETLIFY_AUTH_TOKEN`: Personal Access Token gerado no Netlify (*User Settings → Applications → Personal access tokens*).
-  - `NETLIFY_SITE_ID`: *Project ID / Site ID* copiado em *Project configuration → General → Project details*.
-
+Detalhes e premissas no relatório técnico.
