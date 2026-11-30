@@ -1,0 +1,60 @@
+name: CI/CD — API Java
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-build:
+    name: Testes, Empacotamento e Imagem Docker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Configurar JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Executar testes automatizados e empacotar JAR
+        run: mvn -B verify
+
+      - name: Construir imagem Docker de produção
+        run: docker build -t agroclima-java:${{ github.sha }} .
+
+  deploy:
+    name: Deploy em Produção (Render) e Health Check
+    needs: test-and-build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Disparar Deploy Hook no Render
+        env:
+          DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$DEPLOY_HOOK" ]; then
+            echo "::error::Secret RENDER_DEPLOY_HOOK_URL não configurado nas configurações do repositório."
+            exit 1
+          fi
+          curl -fsSL -X POST "$DEPLOY_HOOK"
+
+      - name: Verificar disponibilidade (/actuator/health)
+        env:
+          APP_URL: ${{ vars.PRODUCTION_URL || 'https://agroclima-backend-java-1.onrender.com' }}
+        run: |
+          echo "Aguardando estabilização do deploy em $APP_URL/actuator/health ..."
+          sleep 30
+          for attempt in $(seq 1 24); do
+            if curl -fsSL "$APP_URL/actuator/health" | grep -q '"status":"UP"'; then
+              echo "API Java online e saudável na tentativa $attempt!"
+              exit 0
+            fi
+            echo "Tentativa $attempt/24 aguardando container subir..."
+            sleep 15
+          done
+          echo "::error::Health check falhou após aguardar o deploy."
+          exit 1

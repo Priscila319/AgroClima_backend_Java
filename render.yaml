@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: agroclima-backend-java
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: oregon
+    autoDeploy: false
+    healthCheckPath: /actuator/health
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: SERVER_ADDRESS
+        value: "0.0.0.0"
+      - key: SWAGGER_ENABLED
+        value: "false"
+      - key: SEED_CLIMATE_ENABLED
+        value: "false"
+      - key: DATABASE_SSL_MODE
+        value: "REQUIRED"
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_USER
+        sync: false
+      - key: DATABASE_PASSWORD
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: INTERNAL_API_KEY
+        sync: false
+      - key: FIELD_ENCRYPTION_KEY
+        sync: false
+      - key: INITIAL_ADMIN_EMAIL
+        value: "admin@agroclima.com"
+      - key: INITIAL_ADMIN_PASSWORD
+        sync: false
+      - key: THINGSPEAK_ENABLED
+        value: "true"
+      - key: THINGSPEAK_CHANNEL_ID
+        value: "3499301"
+      - key: THINGSPEAK_READ_API_KEY
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        value: "https://agroclimacloud.netlify.app"
