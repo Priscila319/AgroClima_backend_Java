@@ -6,3 +6,5 @@ target/
 .vscode/
 *.log
 .env
+relatorio-nuvem-agroclima.pdf
+

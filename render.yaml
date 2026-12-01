@@ -1,0 +1,43 @@
+# Infraestrutura como código da API Java (Render).
+# Segredos (sync: false) são preenchidos no painel do Render, nunca neste arquivo.
+services:
+  - type: web
+    name: agroclima-backend-java
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free            # mude para starter/standard se o plano pago estiver ativo
+    region: oregon
+    branch: main
+    autoDeploy: false     # o deploy é disparado pelo GitHub Actions (deploy hook)
+    healthCheckPath: /actuator/health
+    envVars:
+      - key: SERVER_ADDRESS
+        value: 0.0.0.0
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_USER
+        sync: false
+      - key: DATABASE_PASSWORD
+        sync: false
+      - key: DATABASE_SSL_MODE
+        value: REQUIRED
+      - key: JWT_SECRET
+        sync: false
+      - key: INTERNAL_API_KEY
+        sync: false
+      - key: FIELD_ENCRYPTION_KEY
+        sync: false
+      - key: INITIAL_ADMIN_EMAIL
+        sync: false
+      - key: INITIAL_ADMIN_PASSWORD
+        sync: false
+      - key: THINGSPEAK_CHANNEL_ID
+        sync: false
+      - key: THINGSPEAK_READ_API_KEY
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://agroclimacloud.netlify.app
+      - key: SEED_CLIMATE_ENABLED
+        value: "false"
+      - key: SWAGGER_ENABLED
+        value: "false"

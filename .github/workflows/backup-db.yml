@@ -1,0 +1,27 @@
+name: Backup do banco (MySQL)
+
+on:
+  schedule:
+    - cron: "0 5 * * 0"   # todo domingo, 05:00 UTC
+  workflow_dispatch:       # também pode ser executado manualmente
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Gerar dump compactado
+        env:
+          MYSQL_PWD: ${{ secrets.BACKUP_DB_PASSWORD }}
+        run: |
+          mysqldump --single-transaction --no-tablespaces --ssl-mode=REQUIRED \
+            -h "${{ secrets.BACKUP_DB_HOST }}" -P "${{ secrets.BACKUP_DB_PORT }}" \
+            -u "${{ secrets.BACKUP_DB_USER }}" "${{ secrets.BACKUP_DB_NAME }}" \
+            | gzip > agroclima-$(date +%Y%m%d).sql.gz
+          ls -lh agroclima-*.sql.gz
+
+      - name: Guardar o dump (retenção de 14 dias)
+        uses: actions/upload-artifact@v4
+        with:
+          name: backup-mysql
+          path: agroclima-*.sql.gz
+          retention-days: 14

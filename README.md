@@ -73,3 +73,77 @@ mvn test
 ```
 
 Testes unitários não precisam de Docker. `MySqlPersistenceTest` usa Testcontainers com MySQL e é configurado para ser ignorado se Docker não estiver disponível. Sem Docker, valide o schema e a persistência executando a API contra o MySQL Server local configurado acima.
+## Nuvem: publicação, CI/CD e operação
+
+### 1. URL do sistema publicado
+- Frontend: https://agroclimacloud.netlify.app
+- API Java: https://agroclima-backend-java-1.onrender.com
+- API Python: https://agroclima-backend-python.onrender.com
+
+### 2. Provedores e modelo de serviço
+| Componente | Serviço | Modelo |
+|---|---|---|
+| Frontend | Netlify (site estático + CDN) | PaaS |
+| API Java (Spring Boot) | Render Web Service, Docker | PaaS |
+| API Python (FastAPI) | Render Web Service, Docker | PaaS |
+| Banco de dados | MySQL gerenciado no Railway | PaaS (banco gerenciado) |
+| CI/CD | GitHub Actions | SaaS |
+| Sensores | ThingSpeak | SaaS |
+
+Implantação: nuvem pública com mais de um provedor. Não há armazenamento de objetos porque o sistema não recebe upload de arquivos.
+
+### 3. Arquitetura
+```mermaid
+flowchart LR
+  U[Usuário / navegador] -->|HTTPS| N[Netlify: frontend + proxy /api]
+  N -->|/api/java| J[Render: API Java]
+  N -->|/api/python| P[Render: API Python]
+  P -->|chave interna| J
+  J -->|JDBC + TLS| D[(Railway: MySQL)]
+  J -->|HTTPS| T[ThingSpeak]
+  G[GitHub Actions] -.->|netlify deploy| N
+  G -.->|deploy hook| J
+  G -.->|deploy hook| P
+```
+
+### 4. Pipeline
+Cada repositório tem um workflow em `.github/workflows/`:
+- **A cada push e pull request:** instala dependências, faz o build e roda os testes.
+- **Push na `main`:** depois que a validação passa, publica automaticamente e confere a saúde do serviço.
+- **Backup (repositório da API Java):** `backup-db.yml`, todo domingo, gera um dump do MySQL.
+
+As execuções ficam na aba **Actions** de cada repositório.
+
+### 5. Refazer o deploy do zero
+1. **Banco:** criar um MySQL no Railway e anotar host, porta, banco, usuário e senha.
+2. **API Java:** no Render, *New > Blueprint* apontando para o repositório (usa o `render.yaml`); preencher as variáveis marcadas como segredo; copiar a *Deploy Hook URL* do serviço.
+3. **API Python:** mesmo processo, com o `render.yaml` do repositório Python.
+4. **Frontend:** criar o site no Netlify (o `netlify.toml` já define build e proxy); copiar o *Site ID* e criar um *Personal Access Token*.
+5. **GitHub:** em cada repositório, *Settings > Environments > production > Secrets*:
+   - Frontend: `NETLIFY_AUTH_TOKEN`, `NETLIFY_SITE_ID`
+   - Java e Python: `RENDER_DEPLOY_HOOK_URL`
+   - Java (backup): `BACKUP_DB_HOST`, `BACKUP_DB_PORT`, `BACKUP_DB_USER`, `BACKUP_DB_PASSWORD`, `BACKUP_DB_NAME`
+6. Fazer um push na `main`; o pipeline publica tudo.
+
+### 6. Variáveis de ambiente (sem valores reais)
+Veja `.env.example` de cada repositório. Em produção, as principais são:
+- **API Java:** `DATABASE_URL`, `DATABASE_USER`, `DATABASE_PASSWORD`, `DATABASE_SSL_MODE=REQUIRED`, `JWT_SECRET`, `INTERNAL_API_KEY`, `FIELD_ENCRYPTION_KEY`, `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD`, `THINGSPEAK_CHANNEL_ID`, `THINGSPEAK_READ_API_KEY`, `CORS_ALLOWED_ORIGINS`, `SEED_CLIMATE_ENABLED=false`, `SWAGGER_ENABLED=false`, `SERVER_ADDRESS=0.0.0.0`
+- **API Python:** `APP_ENV=production`, `JAVA_API_URL`, `INTERNAL_API_KEY`, `CORS_ALLOWED_ORIGINS`
+- **Frontend:** nenhuma em produção (as chamadas `/api/*` passam pelo proxy do `netlify.toml`)
+
+`INTERNAL_API_KEY` deve ser idêntica nas duas APIs.
+
+### 7. Logs e verificação de saúde
+- Logs: painel do Render, aba **Logs** de cada serviço (a API Python registra um `request_id` por requisição); logs de build e deploy do frontend no painel do Netlify.
+- Saúde: `GET /actuator/health` (Java), `GET /health` e `GET /ready` (Python). O Render usa essas rotas como health check e o pipeline as consulta após cada deploy.
+
+### 8. Estimativa de custos (US$/mês)
+| | Uso atual | 10x usuários |
+|---|---|---|
+| Netlify | 0 | 0 (se dentro da franquia) |
+| Render, API Java | 0 (Free) | 25 (Standard) |
+| Render, API Python | 0 (Free) | 7 (Starter) |
+| Railway, MySQL | aprox. 5 | aprox. 10 |
+| **Total** | **aprox. 5** | **aprox. 42** |
+
+Detalhes e premissas no relatório técnico.
